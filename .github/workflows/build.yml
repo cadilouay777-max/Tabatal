@@ -40,6 +40,68 @@ jobs:
       - name: Sync web files
         run: npx cap sync android
 
+      - name: Apply app icon
+        run: |
+          ICON_FILE=$(find . -maxdepth 1 -type f \( -iname "icon.png" -o -iname "icon.jpg" -o -iname "icon.jpeg" -o -iname "icon.webp" \) | head -n 1)
+          if [ -z "$ICON_FILE" ]; then
+            echo "No icon file found, keeping default icon."
+            exit 0
+          fi
+          echo "Using icon: $ICON_FILE"
+          python3 -c "import PIL" 2>/dev/null || (sudo apt-get update -qq && sudo apt-get install -y -qq python3-pil)
+          ICON_FILE="$ICON_FILE" python3 - <<'EOF'
+          import os
+          from PIL import Image, ImageDraw, ImageOps
+
+          src = ImageOps.exif_transpose(Image.open(os.environ["ICON_FILE"])).convert("RGBA")
+          w, h = src.size
+          s = min(w, h)
+          left = (w - s) // 2
+          top = (h - s) // 2
+          src = src.crop((left, top, left + s, top + s))
+
+          resample = getattr(Image, "Resampling", Image).LANCZOS
+          res_dir = "android/app/src/main/res"
+
+          legacy = {
+              "mipmap-mdpi": 48,
+              "mipmap-hdpi": 72,
+              "mipmap-xhdpi": 96,
+              "mipmap-xxhdpi": 144,
+              "mipmap-xxxhdpi": 192,
+          }
+          adaptive = {
+              "mipmap-mdpi": 108,
+              "mipmap-hdpi": 162,
+              "mipmap-xhdpi": 216,
+              "mipmap-xxhdpi": 324,
+              "mipmap-xxxhdpi": 432,
+          }
+
+          for folder, size in legacy.items():
+              out_dir = os.path.join(res_dir, folder)
+              os.makedirs(out_dir, exist_ok=True)
+              im = src.resize((size, size), resample)
+              im.save(os.path.join(out_dir, "ic_launcher.png"))
+
+              mask = Image.new("L", (size, size), 0)
+              ImageDraw.Draw(mask).ellipse((0, 0, size - 1, size - 1), fill=255)
+              rnd = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+              rnd.paste(im, (0, 0), mask)
+              rnd.save(os.path.join(out_dir, "ic_launcher_round.png"))
+
+          for folder, size in adaptive.items():
+              out_dir = os.path.join(res_dir, folder)
+              os.makedirs(out_dir, exist_ok=True)
+              inner = round(size * 0.72)
+              bg = src.getpixel((0, 0))
+              canvas = Image.new("RGBA", (size, size), (0, 0, 0, 0) if bg[3] < 20 else bg)
+              im = src.resize((inner, inner), resample)
+              offset = (size - inner) // 2
+              canvas.alpha_composite(im, (offset, offset))
+              canvas.save(os.path.join(out_dir, "ic_launcher_foreground.png"))
+          EOF
+
       - name: Accept Android SDK licenses
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
 
